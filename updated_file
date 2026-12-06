@@ -1,0 +1,177 @@
+#%%
+import pandas as pd
+import numpy as np
+import sklearn as skl
+import matplotlib.pyplot as plt
+from sklearn.model_selection import train_test_split, KFold, LeaveOneOut, cross_val_score
+from sklearn.preprocessing import StandardScaler
+from sklearn.pipeline import make_pipeline
+from sklearn.linear_model import LinearRegression, RidgeCV, LassoCV, ElasticNetCV
+from sklearn.metrics import mean_squared_error, r2_score
+
+# ==============================================================================
+# SECTION 1: DATA LOADING & INITIAL INSPECTION
+# ==============================================================================
+# %%
+data = pd.read_csv("C:\\Users\\15404\\Downloads\\archive\\MarathonData.csv")
+
+#%%
+data.head()
+data.shape
+data.info()
+data.describe()
+data.isna().sum()
+
+# ==============================================================================
+# SECTION 2: DATA CLEANING & FEATURE ENGINEERING
+# ==============================================================================
+# %%
+#Filter/clean data
+copy = data.copy()
+copy = copy.drop(columns=["id", "Name", "Marathon"])
+copy["sp4week"].describe()
+copy["km4week"].describe()
+# %%
+#Use rule of thumb for cross training: 10min of cross training = 1.6km of running
+XCBonus = []
+for i, runner in copy.iterrows():
+    if pd.isna(runner["CrossTraining"]):
+        hours = 0
+    else:
+        #clean string to get int value of hours
+        runner["CrossTraining"] = runner["CrossTraining"].replace("ciclista ", "")
+        runner["CrossTraining"] = runner["CrossTraining"].replace("h", "")
+        hours = float(runner["CrossTraining"])
+    XCBonus.append(hours * 1.6 * 6)
+copy["km4week"] = copy["km4week"] + XCBonus
+copy["km4week"].describe()
+copy = copy.drop(columns=["CrossTraining"])
+copy = copy.drop(columns=["Wall21"])
+copy = copy.drop(columns=["CATEGORY"])
+copy = copy.dropna(subset=["Category"])
+copy = pd.get_dummies(copy, columns=["Category"], drop_first=True)
+
+# ==============================================================================
+# SECTION 3: EXPLORATORY DATA ANALYSIS & VISUALIZATION
+# ==============================================================================
+# %%
+print("\nCorrelation with MarathonTime:")
+print(copy.corr(numeric_only=True)["MarathonTime"].sort_values())
+
+fig, axes = plt.subplots(1, 2, figsize=(11, 4.5))
+axes[0].scatter(copy["km4week"], copy["MarathonTime"], alpha=0.7)
+axes[0].set_title("MarathonTime vs. km4week (incl. XC Bonus)")
+axes[0].set_xlabel("km4week")
+axes[0].set_ylabel("MarathonTime (hours)")
+
+axes[1].scatter(copy["sp4week"], copy["MarathonTime"], alpha=0.7, color="tab:orange")
+axes[1].set_title("MarathonTime vs. sp4week")
+axes[1].set_xlabel("sp4week")
+axes[1].set_ylabel("MarathonTime (hours)")
+plt.tight_layout()
+plt.savefig("eda_scatter.png", dpi=150)
+plt.close()
+
+# ==============================================================================
+# SECTION 4: TRAIN/TEST SPLIT & SCALING
+# ==============================================================================
+# %%
+#Split data into X and y
+y = copy["MarathonTime"]
+X = copy.drop(columns=["MarathonTime"])
+print(X.shape, y.shape)
+print(X.columns.tolist())
+
+X_train, X_test, y_train, y_test = train_test_split(
+    X, y, test_size=0.2, random_state=42)
+print(X_train.shape, X_test.shape)
+# %%
+#Standardize data for Ridge and Lasso regression
+scaler = skl.preprocessing.StandardScaler()
+X_train_s = scaler.fit_transform(X_train)
+X_test_s = scaler.transform(X_test)
+
+# ==============================================================================
+# SECTION 5: BASELINE MODEL FITTING & EVALUATION
+# ==============================================================================
+# %%
+#Fit Models
+ols = skl.linear_model.LinearRegression()
+ridge = skl.linear_model.Ridge(alpha=1.0)
+lasso = skl.linear_model.Lasso(alpha=0.1)
+enet = skl.linear_model.ElasticNet(alpha=0.1, l1_ratio=0.5)
+
+ols.fit(X_train_s, y_train)
+ridge.fit(X_train_s, y_train)
+lasso.fit(X_train_s, y_train)
+enet.fit(X_train_s, y_train)
+
+# %% Predict and evaluate models
+ols_pred = ols.predict(X_test_s)
+ridge_pred = ridge.predict(X_test_s)
+lasso_pred = lasso.predict(X_test_s)
+enet_pred = enet.predict(X_test_s)
+
+print("OLS RMSE: " + str(np.sqrt(skl.metrics.mean_squared_error(y_test, ols_pred))) + " R^2: " + str(skl.metrics.r2_score(y_test, ols_pred)))
+print("Ridge RMSE: " + str(np.sqrt(skl.metrics.mean_squared_error(y_test, ridge_pred))) + " R^2: " + str(skl.metrics.r2_score(y_test, ridge_pred)))
+print("Lasso RMSE: " + str(np.sqrt(skl.metrics.mean_squared_error(y_test, lasso_pred))) + " R^2: " + str(skl.metrics.r2_score(y_test, lasso_pred)))
+print("Elastic Net RMSE: " + str(np.sqrt(skl.metrics.mean_squared_error(y_test, enet_pred))) + " R^2: " + str(skl.metrics.r2_score(y_test, enet_pred)))
+
+# ==============================================================================
+# SECTION 6: K-FOLD CV & LOOCV HYPERPARAMETER TUNING AND COMPARISON
+# ==============================================================================
+# %%
+alphas = np.logspace(-3, 2, 100)
+l1_ratios = np.linspace(0.1, 0.9, 9)
+kf = KFold(n_splits=10, shuffle=True, random_state=42)
+loo = LeaveOneOut()
+
+cv_models = {
+    "OLS": make_pipeline(StandardScaler(), LinearRegression()),
+    "Ridge (10-Fold)": make_pipeline(StandardScaler(), RidgeCV(alphas=alphas, cv=kf)),
+    "Lasso (10-Fold)": make_pipeline(StandardScaler(), LassoCV(alphas=alphas, cv=kf, random_state=42, max_iter=10000)),
+    "Elastic Net (10-Fold)": make_pipeline(StandardScaler(), ElasticNetCV(l1_ratio=l1_ratios, alphas=alphas, cv=kf, random_state=42, max_iter=10000)),
+    "Ridge (LOOCV)": make_pipeline(StandardScaler(), RidgeCV(alphas=alphas)),
+    "Lasso (LOOCV)": make_pipeline(StandardScaler(), LassoCV(alphas=alphas, cv=loo, random_state=42, max_iter=10000)),
+    "Elastic Net (LOOCV)": make_pipeline(StandardScaler(), ElasticNetCV(l1_ratio=l1_ratios, alphas=alphas, cv=loo, random_state=42, max_iter=10000)),
+}
+
+cv_rows = []
+coef_comparison = {}
+
+for model_name, pipe in cv_models.items():
+    pipe.fit(X_train, y_train)
+    cv_pred_test = pipe.predict(X_test)
+    fold_mse = -cross_val_score(pipe, X_train, y_train, scoring="neg_mean_squared_error", cv=kf)
+    est = pipe[-1]
+
+    best_hp = f"alpha={est.alpha_:.4f}" if hasattr(est, "alpha_") else "none"
+    if hasattr(est, "l1_ratio_"):
+        best_hp += f", l1_ratio={est.l1_ratio_:.2f}"
+
+    cv_rows.append({
+        "Model": model_name,
+        "Best Params": best_hp,
+        "10-Fold CV RMSE": np.sqrt(fold_mse.mean()),
+        "Test RMSE": np.sqrt(mean_squared_error(y_test, cv_pred_test)),
+        "Test R^2": r2_score(y_test, cv_pred_test),
+    })
+
+    if model_name in {"OLS", "Ridge (10-Fold)", "Lasso (10-Fold)", "Elastic Net (10-Fold)"}:
+        coef_comparison[model_name] = est.coef_
+
+print("\nCV / LOOCV & Test Comparison:")
+print(pd.DataFrame(cv_rows).to_string(index=False))
+
+coef_df = pd.DataFrame(coef_comparison, index=X.columns)
+print("\nStandardized Coefficients:")
+print(coef_df.round(4).to_string())
+
+fig, ax = plt.subplots(figsize=(8, 4.5))
+coef_df.plot(kind="barh", ax=ax)
+ax.set_title("Standardized Coefficients Across Models")
+ax.set_xlabel("Coefficient")
+ax.axvline(0, color="black", linewidth=0.8)
+plt.tight_layout()
+plt.savefig("model_coefficients.png", dpi=150)
+plt.close()
